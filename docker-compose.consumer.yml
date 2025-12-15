@@ -1,0 +1,98 @@
+version: '3.8'
+
+services:
+  consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: car-consumer
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:${PORT:-3000}"
+    environment:
+      # Database configuration
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      DB_NAME: ${POSTGRES_DB:-car_db}
+      DB_SYNCHRONIZE: ${DB_SYNCHRONIZE:-false}
+      # Redis Sentinel configuration (for BullMQ)
+      REDIS_USE_SENTINEL: ${REDIS_USE_SENTINEL:-true}
+      REDIS_SENTINEL_HOSTS: ${REDIS_SENTINEL_HOSTS:-redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379}
+      REDIS_SENTINEL_MASTER_NAME: ${REDIS_SENTINEL_MASTER_NAME:-mymaster}
+      # Redis Cache configuration (dedicated, separate from BullMQ Redis)
+      REDIS_CACHE_HOST: ${REDIS_CACHE_HOST:-redis-cache}
+      REDIS_CACHE_PORT: ${REDIS_CACHE_PORT:-6379}
+      # Application configuration
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-3000}
+    networks:
+      - seeder-network
+      - consumer-network
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const port = process.env.PORT || 3000; require('http').get(`http://localhost:${port}/api/docs`, (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\" || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: car-consumer-postgres
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-car_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - consumer-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis-cache:
+    image: redis:7-alpine
+    container_name: car-consumer-redis-cache
+    restart: unless-stopped
+    ports:
+      - "${REDIS_CACHE_EXTERNAL_PORT:-6381}:6379"  # Exposed to host for debugging (default: 6381)
+    volumes:
+      - redis_cache_data:/data
+    networks:
+      - consumer-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    command: redis-server --appendonly yes
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_cache_data:
+    driver: local
+
+networks:
+  seeder-network:
+    external: true
+    name: ${SEEDER_NETWORK_NAME:-seeder-network}
+  consumer-network:
+    driver: bridge
+
